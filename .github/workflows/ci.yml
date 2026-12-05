@@ -1,0 +1,67 @@
+# Builds the code and runs each lab's tests on every push.
+# Each lab folder (Lab01-..., Lab02-..., and so on) gets its own check,
+# so you can see at a glance which lab passes. Only the check for the lab
+# you are working on matters; labs you have not started will show red.
+#
+# Students: you do not need to change this file.
+
+name: Lab checks
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  find-labs:
+    name: Find labs
+    runs-on: ubuntu-latest
+    outputs:
+      labs: ${{ steps.list.outputs.labs }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        name: List lab folders that have a test project
+        run: |
+          labs=$(for d in Lab*/; do
+                   d=${d%/}
+                   if ls "$d"/*.Tests/*.csproj >/dev/null 2>&1; then echo "$d"; fi
+                 done | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "labs=$labs" >> "$GITHUB_OUTPUT"
+          echo "Labs found: $labs"
+
+  test:
+    name: ${{ matrix.lab }}
+    needs: find-labs
+    if: needs.find-labs.outputs.labs != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lab: ${{ fromJson(needs.find-labs.outputs.labs) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Find the test project
+        id: proj
+        run: echo "path=$(ls ${{ matrix.lab }}/*.Tests/*.csproj | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: dotnet build "${{ steps.proj.outputs.path }}" --configuration Release
+
+      - name: Run tests
+        run: >
+          dotnet test "${{ steps.proj.outputs.path }}"
+          --configuration Release --no-build
+          --logger "trx;LogFileName=results.trx"
+          --results-directory "${{ runner.temp }}/results"
+
+      - name: Write summary
+        if: always()
+        run: python3 .github/scripts/summarize.py "${{ matrix.lab }}" "${{ runner.temp }}/results/results.trx" >> "$GITHUB_STEP_SUMMARY"
